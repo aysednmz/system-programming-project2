@@ -6,85 +6,170 @@
 #include <sys/wait.h>
 #include <errno.h>
 #include "shell.h"
+#include "redirection.h"
 
 #define MAX_INPUT 1024
 #define MAX_ARGS 128
+#define MAX_REDIRECTIONS 64
 
-// Kullanicidan aldigim komutu ve argumanlarini birbirinden ayiriyorum.
-static int parse_arguments(char *line, char *argv[])
+// Tirnaklari dikkate alarak tek bir arguman veya dosya adi okuyorum.
+static int parse_word(const char **read_pos, char **write_pos, char **word)
 {
-    char *read_pos = line;
-    char *write_pos = line;
+    char quote = '\0';
+    *word = *write_pos;
+
+    while (**read_pos != '\0')
+    {
+        char c = **read_pos;
+
+        if (quote != '\0')
+        {
+            if (c == quote)
+                quote = '\0';
+            else
+            {
+                **write_pos = c;
+                (*write_pos)++;
+            }
+        }
+        else if (c == '\'' || c == '"')
+        {
+            quote = c;
+        }
+        else if (isspace((unsigned char)c) || c == '>' || c == '<')
+        {
+            break;
+        }
+        else
+        {
+            **write_pos = c;
+            (*write_pos)++;
+        }
+
+        (*read_pos)++;
+    }
+
+    if (quote != '\0')
+    {
+        fprintf(stderr, "Error: unclosed quote\n");
+        return -1;
+    }
+
+    **write_pos = '\0';
+    (*write_pos)++;
+    return 0;
+}
+
+// Komut argumanlarini ve yonlendirmeleri ayri dizilerde topluyorum.
+static int parse_command(const char *line, char *storage, char *argv[],
+                         Redirection redirections[], int *count)
+{
+    const char *read_pos = line;
+    char *write_pos = storage;
     int argc = 0;
+    *count = 0;
 
     while (*read_pos != '\0')
     {
-        // Argumanlarin basindaki bosluklari atliyorum.
         while (isspace((unsigned char)*read_pos))
             read_pos++;
 
         if (*read_pos == '\0')
             break;
 
-        // Arguman sayisinin belirledigim siniri asmasini engelliyorum.
-        if (argc == MAX_ARGS)
+        // N> gibi yonlendirmeleri sonraki asamada ele alacagim.
+        const char *digits = read_pos;
+
+        while (isdigit((unsigned char)*digits))
+            digits++;
+
+        if (digits != read_pos && *digits == '>')
         {
-            fprintf(stderr, "Error: too many arguments\n");
+            fprintf(stderr, "Error: descriptor redirection is not supported yet\n");
             return -1;
         }
 
-        argv[argc++] = write_pos;
-        char quote = '\0';
-
-        while (*read_pos != '\0')
+        if (*read_pos == '>' || *read_pos == '<')
         {
-            char c = *read_pos++;
-
-            // Tirnak icerisindeki ifadeleri tek bir arguman olarak aliyorum.
-            if (quote != '\0')
+            if (*count == MAX_REDIRECTIONS)
             {
-                if (c == quote)
-                    quote = '\0';
-                else
-                    *write_pos++ = c;
-            }
-            else if (c == '\'' || c == '"')
-            {
-                quote = c;
-            }
-            else if (isspace((unsigned char)c))
-            {
-                break;
-            }
-            // Yonlendirme islemlerini sonraki asamada ele alacagim.
-            else if (c == '>' || c == '<')
-            {
-                fprintf(stderr, "Redirection is not supported yet\n");
+                fprintf(stderr, "Error: too many redirections\n");
                 return -1;
+            }
+
+            Redirection *r = &redirections[*count];
+            char op = *read_pos++;
+
+            if (op == '<')
+            {
+                r->type = REDIRECT_INPUT;
+                r->target_fd = STDIN_FILENO;
             }
             else
             {
-                *write_pos++ = c;
+                r->type = REDIRECT_OUTPUT;
+                r->target_fd = STDOUT_FILENO;
+
+                if (*read_pos == '>')
+                {
+                    r->type = REDIRECT_APPEND;
+                    read_pos++;
+                }
             }
-        }
 
-        // Kapatilmis tirnak olup olmadigini kontrol ediyorum.
-        if (quote != '\0')
+            if (*read_pos == '&')
+            {
+                fprintf(stderr, "Error: descriptor duplication is not supported yet\n");
+                return -1;
+            }
+
+            while (isspace((unsigned char)*read_pos))
+                read_pos++;
+
+            // Yonlendirme operatorunden sonra dosya adi bekliyorum.
+            if (*read_pos == '\0' || *read_pos == '>' || *read_pos == '<')
+            {
+                fprintf(stderr, "Error: missing redirection filename\n");
+                return -1;
+            }
+
+            char *path;
+
+            if (parse_word(&read_pos, &write_pos, &path) == -1)
+                return -1;
+
+            r->path = path;
+            (*count)++;
+        }
+        else
         {
-            fprintf(stderr, "Error: unclosed quote\n");
-            return -1;
-        }
+            if (argc == MAX_ARGS)
+            {
+                fprintf(stderr, "Error: too many arguments\n");
+                return -1;
+            }
 
-        *write_pos++ = '\0';
+            if (parse_word(&read_pos, &write_pos, &argv[argc]) == -1)
+                return -1;
+
+            argc++;
+        }
     }
 
-    // execvp kullanimi icin arguman dizisini NULL ile sonlandiriyorum.
+    if (argc == 0 && *count > 0)
+    {
+        fprintf(stderr, "Error: missing command\n");
+        return -1;
+    }
+
     argv[argc] = NULL;
     return argc;
 }
-static void execute_command(char *argv[])
+
+static void execute_command(char *argv[],
+                            const Redirection redirections[], int count)
 {
-    // Komutu calistirmak icin yeni bir child process olusturuyorum.
+    // Harici komutu calistirmak icin child process olusturuyorum.
     pid_t pid = fork();
 
     if (pid < 0)
@@ -95,16 +180,18 @@ static void execute_command(char *argv[])
 
     if (pid == 0)
     {
-        // Child process icerisinde kullanicinin girdigi komutu calistiriyorum.
+        // Parent process etkilenmesin diye yonlendirmeleri child icinde uyguluyorum.
+        if (apply_redirections(redirections, count) == -1)
+            _exit(1);
+
         execvp(argv[0], argv);
 
-        // execvp basarisiz olursa hata mesajini gosterip cikiyorum.
         int exec_error = errno;
         perror(argv[0]);
         _exit(exec_error == ENOENT ? 127 : 126);
     }
 
-    // Parent process icerisinde child process'in bitmesini bekliyorum.
+    // Child process tamamlanana kadar bekliyorum.
     int status;
     pid_t result;
 
@@ -115,23 +202,22 @@ static void execute_command(char *argv[])
     while (result == -1 && errno == EINTR);
 
     if (result == -1)
-    {
         perror("waitpid");
-    }
 }
 
 int run_shell(void)
 {
     char line[MAX_INPUT];
+    char storage[MAX_INPUT];
     char *argv[MAX_ARGS + 1];
+    Redirection redirections[MAX_REDIRECTIONS];
 
-    // Kullanicidan surekli komut almak icin bir dongu olusturuyorum.
     while (1)
     {
         printf("minishell> ");
         fflush(stdout);
 
-        // Komutu okuyup olasi okuma hatalarini kontrol ediyorum.
+        // Kullanicidan komut aliyorum ve okuma hatalarini kontrol ediyorum.
         if (fgets(line, sizeof(line), stdin) == NULL)
         {
             if (ferror(stdin))
@@ -172,17 +258,16 @@ int run_shell(void)
             }
         }
 
-        // Satir sonu karakterini kaldirip komutu ayrisitiyorum.
         line[strcspn(line, "\n")] = '\0';
 
-        int argc = parse_arguments(line, argv);
+        int count;
+        int argc = parse_command(line, storage, argv,
+                                 redirections, &count);
 
-        // Bos veya hatali komutlarda yeniden giris bekliyorum.
         if (argc <= 0)
             continue;
 
-            // Ayristirdigim komutu child process uzerinden calistiriyorum.
-        execute_command(argv);
+        execute_command(argv, redirections, count);
     }
 
     return 0;
