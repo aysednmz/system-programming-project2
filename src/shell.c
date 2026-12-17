@@ -1,6 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <errno.h>
 #include "shell.h"
 
 #define MAX_INPUT 1024
@@ -78,6 +82,43 @@ static int parse_arguments(char *line, char *argv[])
     argv[argc] = NULL;
     return argc;
 }
+static void execute_command(char *argv[])
+{
+    // Komutu calistirmak icin yeni bir child process olusturuyorum.
+    pid_t pid = fork();
+
+    if (pid < 0)
+    {
+        perror("fork");
+        return;
+    }
+
+    if (pid == 0)
+    {
+        // Child process icerisinde kullanicinin girdigi komutu calistiriyorum.
+        execvp(argv[0], argv);
+
+        // execvp basarisiz olursa hata mesajini gosterip cikiyorum.
+        int exec_error = errno;
+        perror(argv[0]);
+        _exit(exec_error == ENOENT ? 127 : 126);
+    }
+
+    // Parent process icerisinde child process'in bitmesini bekliyorum.
+    int status;
+    pid_t result;
+
+    do
+    {
+        result = waitpid(pid, &status, 0);
+    }
+    while (result == -1 && errno == EINTR);
+
+    if (result == -1)
+    {
+        perror("waitpid");
+    }
+}
 
 int run_shell(void)
 {
@@ -140,9 +181,8 @@ int run_shell(void)
         if (argc <= 0)
             continue;
 
-        // Ayristirma isleminin dogrulugunu gormek icin argumanlari yazdiriyorum.
-        for (int i = 0; i < argc; i++)
-            printf("argv[%d] = [%s]\n", i, argv[i]);
+            // Ayristirdigim komutu child process uzerinden calistiriyorum.
+        execute_command(argv);
     }
 
     return 0;
