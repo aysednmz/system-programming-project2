@@ -5,6 +5,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <errno.h>
+#include <stdlib.h>
+#include <limits.h>
 #include "shell.h"
 #include "redirection.h"
 
@@ -77,7 +79,8 @@ static int parse_command(const char *line, char *storage, char *argv[],
         if (*read_pos == '\0')
             break;
 
-        // N> gibi yonlendirmeleri sonraki asamada ele alacagim.
+        // Operatorun hemen onundeki sayiyi hedef file descriptor olarak aliyorum.
+        int target_fd = -1;
         const char *digits = read_pos;
 
         while (isdigit((unsigned char)*digits))
@@ -85,8 +88,17 @@ static int parse_command(const char *line, char *storage, char *argv[],
 
         if (digits != read_pos && *digits == '>')
         {
-            fprintf(stderr, "Error: descriptor redirection is not supported yet\n");
-            return -1;
+            errno = 0;
+            long value = strtol(read_pos, NULL, 10);
+
+            if (errno == ERANGE || value > INT_MAX)
+            {
+                fprintf(stderr, "Error: invalid file descriptor\n");
+                return -1;
+            }
+
+            target_fd = (int)value;
+            read_pos = digits;
         }
 
         if (*read_pos == '>' || *read_pos == '<')
@@ -100,6 +112,9 @@ static int parse_command(const char *line, char *storage, char *argv[],
             Redirection *r = &redirections[*count];
             char op = *read_pos++;
 
+            r->source_fd = -1;
+            r->path = NULL;
+
             if (op == '<')
             {
                 r->type = REDIRECT_INPUT;
@@ -108,26 +123,61 @@ static int parse_command(const char *line, char *storage, char *argv[],
             else
             {
                 r->type = REDIRECT_OUTPUT;
-                r->target_fd = STDOUT_FILENO;
+                r->target_fd = target_fd == -1 ? STDOUT_FILENO : target_fd;
 
                 if (*read_pos == '>')
                 {
+                    if (target_fd != -1)
+                    {
+                        fprintf(stderr, "Error: unsupported redirection\n");
+                        return -1;
+                    }
+
                     r->type = REDIRECT_APPEND;
                     read_pos++;
                 }
             }
 
+            // 2>&1 icin stderr'i stdout'un mevcut hedefine yonlendiriyorum.
             if (*read_pos == '&')
             {
-                fprintf(stderr, "Error: descriptor duplication is not supported yet\n");
-                return -1;
+                if (r->type != REDIRECT_OUTPUT ||
+                    target_fd != STDERR_FILENO ||
+                    read_pos[1] != '1')
+                {
+                    fprintf(stderr, "Error: invalid descriptor duplication\n");
+                    return -1;
+                }
+
+                read_pos += 2;
+
+                if (*read_pos != '\0' &&
+                    !isspace((unsigned char)*read_pos) &&
+                    *read_pos != '>' && *read_pos != '<')
+                {
+                    fprintf(stderr, "Error: invalid descriptor duplication\n");
+                    return -1;
+                }
+
+                r->type = REDIRECT_DUP;
+                r->source_fd = STDOUT_FILENO;
+                (*count)++;
+                continue;
             }
 
             while (isspace((unsigned char)*read_pos))
                 read_pos++;
 
             // Yonlendirme operatorunden sonra dosya adi bekliyorum.
-            if (*read_pos == '\0' || *read_pos == '>' || *read_pos == '<')
+            const char *next = read_pos;
+
+            while (isdigit((unsigned char)*next))
+                next++;
+
+            if (*read_pos == '\0' ||
+                *read_pos == '>' ||
+                *read_pos == '<' ||
+                (next != read_pos && *next == '>'))
             {
                 fprintf(stderr, "Error: missing redirection filename\n");
                 return -1;

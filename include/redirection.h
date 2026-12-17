@@ -6,7 +6,8 @@ typedef enum
 {
     REDIRECT_INPUT,
     REDIRECT_OUTPUT,
-    REDIRECT_APPEND
+    REDIRECT_APPEND,
+    REDIRECT_DUP
 } RedirectionType;
 
 // Yonlendirme icin gerekli bilgileri bir yapi icerisinde tutuyorum.
@@ -14,6 +15,7 @@ typedef struct
 {
     RedirectionType type;
     int target_fd;
+    int source_fd;
     const char *path;
 } Redirection;
 

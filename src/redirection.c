@@ -8,9 +8,21 @@ int apply_redirections(const Redirection redirections[], int count)
     // Yonlendirmeleri komutta belirtilen siraya gore uyguluyorum.
     for (int i = 0; i < count; i++)
     {
+        // 2>&1 icin yeni dosya acmadan mevcut file descriptor'i kopyaliyorum.
+        if (redirections[i].type == REDIRECT_DUP)
+        {
+            if (dup2(redirections[i].source_fd,
+                     redirections[i].target_fd) == -1)
+            {
+                perror("dup2");
+                return -1;
+            }
+
+            continue;
+        }
+
         int flags;
 
-        // Yonlendirme turune gore dosyanin acilma seklini belirliyorum.
         switch (redirections[i].type)
         {
             case REDIRECT_INPUT:
@@ -49,7 +61,7 @@ int apply_redirections(const Redirection redirections[], int count)
                 return -1;
             }
 
-            // Artik ihtiyacim olmayan file descriptor'i kapatiyorum.
+            // Hedef descriptor zaten fd ise onu kapatmamam gerekiyor.
             if (close(fd) == -1)
             {
                 perror("close");
