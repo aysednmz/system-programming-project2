@@ -1,0 +1,18 @@
+E1 - Redirection Order Experiment
+Date: 2026-12-17
+Kernel: Linux 6.18.58.1-microsoft-standard-WSL2
+File system: tmpfs
+
+Scenario 1: > both.txt 2>&1
+Terminal output:
+minishell> minishell> 
+File contents:
+OUT
+ERR
+
+Scenario 2: 2>&1 > onlyout.txt
+Terminal output:
+minishell> ERR
+minishell> 
+File contents:
+OUT
