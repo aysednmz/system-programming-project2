@@ -1,0 +1,16 @@
+Mini-shell and Redirection Tests
+[PASS] External command and waitpid
+[PASS] Single and double quotes
+[PASS] Blank input and command errors
+[PASS] Permission denied
+[PASS] Output and append redirection
+[PASS] Input redirection
+[PASS] Stderr redirection
+[PASS] Redirection order: stdout first
+[PASS] Redirection order: stderr first
+[PASS] File descriptor 3 and 9
+[PASS] Invalid redirections and recovery
+[PASS] Quoted filenames and adjacent operators
+-------------------------------
+Passed: 12
+Failed: 0
