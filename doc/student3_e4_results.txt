@@ -1,0 +1,41 @@
+E4 - I/O Buffering Copy Benchmark Results
+Date: 2026-12-20 23:15:34 +03
+OS: Ubuntu 26.04.1 LTS
+Kernel: Linux 6.18.58.1-microsoft-standard-WSL2
+CPU: AMD Ryzen 5 5600H with Radeon Graphics (12 logical CPUs)
+Memory: 11Gi
+Test file system: tmpfs (/tmp)
+Compiler: gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+Compiler flags: -Wall -Wextra -Wpedantic -std=c11
+Source file size: 20971520 bytes (20 MiB)
+Source SHA-256: 424ba971938d30d5471f237c0efb9a70e88c43cc5599e266ccbf3372c60702b9
+Measurement command: /usr/bin/time -f "%e %U %S" ./file_ops_cli mycat_bench -m <method> [-b <bytes>] <src> <dst>
+Measurement scope: Covers file open, full 20 MiB copy, stdio buffer flush (fflush), and file close (close/fclose); excludes post-run verification (stat + cmp -s).
+
+Table 1: Real Time (s) per Run and Mean
+Method / Buffer             Run 1    Run 2    Run 3     Mean   Verify
+----------------------------------------------------------------------
+read/write - 1 B           39.720   38.250   37.260   38.410     PASS
+read/write - 128 B          0.380    0.330    0.350    0.353     PASS
+read/write - 1 KiB          0.050    0.060    0.060    0.057     PASS
+read/write - 8 KiB          0.030    0.030    0.080    0.047     PASS
+read/write - 64 KiB         0.030    0.020    0.020    0.023     PASS
+fgetc/fputc - 1 B           0.210    0.220    0.240    0.223     PASS
+fread/fwrite - 128 B        0.030    0.030    0.030    0.030     PASS
+fread/fwrite - 1 KiB        0.030    0.030    0.020    0.027     PASS
+fread/fwrite - 8 KiB        0.030    0.040    0.030    0.033     PASS
+fread/fwrite - 64 KiB       0.020    0.020    0.020    0.020     PASS
+
+Table 2: Mean Real, User, and System Time (s)
+Method / Buffer           Mean Real  Mean User   Mean Sys
+----------------------------------------------------------
+read/write - 1 B             38.410      3.150     35.250
+read/write - 128 B            0.353      0.027      0.317
+read/write - 1 KiB            0.057      0.000      0.050
+read/write - 8 KiB            0.047      0.000      0.040
+read/write - 64 KiB           0.023      0.000      0.023
+fgetc/fputc - 1 B             0.223      0.187      0.027
+fread/fwrite - 128 B          0.030      0.003      0.020
+fread/fwrite - 1 KiB          0.027      0.000      0.023
+fread/fwrite - 8 KiB          0.033      0.000      0.027
+fread/fwrite - 64 KiB         0.020      0.000      0.020
