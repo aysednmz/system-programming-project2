@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 int mylink(const char *source, const char *target)
 {
@@ -211,4 +212,316 @@ int myunlink(const char *file)
     }
 
     return 0;
+}
+
+// Kaynak ve hedefin aynı dosya olmaması için method
+static int check_distinct_source_target(const char *source, const char *target)
+{
+    if (source == NULL || source[0] == '\0' ||
+        target == NULL || target[0] == '\0')
+    {
+        fprintf(stderr, "Error: source and target paths must not be empty\n");
+        return -1;
+    }
+
+    struct stat st_src;
+    if (stat(source, &st_src) == -1)
+    {
+        fprintf(stderr, "Error: cannot stat source '%s': %s\n",
+                source, strerror(errno));
+        return -1;
+    }
+
+    if (!S_ISREG(st_src.st_mode))
+    {
+        fprintf(stderr, "Error: source '%s' is not a regular file\n", source);
+        return -1;
+    }
+
+    struct stat st_dst;
+    if (stat(target, &st_dst) == 0)
+    {
+        if (st_src.st_dev == st_dst.st_dev && st_src.st_ino == st_dst.st_ino)
+        {
+            fprintf(stderr,
+                    "Error: source '%s' and target '%s' refer to the same file\n",
+                    source, target);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+// Önceki çalıştırmalardan kalan hedef dosyayı silip yeniden oluşturmak için method
+static int prepare_target_path(const char *target)
+{
+    if (unlink(target) == -1 && errno != ENOENT)
+    {
+        fprintf(stderr, "Error: cannot remove existing target '%s': %s\n",
+                target, strerror(errno));
+        return -1;
+    }
+
+    return 0;
+}
+
+// Short write durumlarını ele alarak tüm tamponu hedefe yazma methodu
+static int write_all(int fd, const unsigned char *buf, size_t count,
+                     const char *target)
+{
+    size_t offset = 0;
+
+    while (offset < count)
+    {
+        ssize_t nw = write(fd, buf + offset, count - offset);
+        if (nw < 0)
+        {
+            fprintf(stderr, "Error: write failed for '%s': %s\n",
+                    target, strerror(errno));
+            return -1;
+        }
+        if (nw == 0)
+        {
+            fprintf(stderr, "Error: short write (0 bytes) for '%s'\n", target);
+            return -1;
+        }
+        offset += (size_t)nw;
+    }
+
+    return 0;
+}
+
+// Yontem A: Byte seviyesinde sistem cağrıları — read(fd, &c, 1) ve write(fd, &c, 1)
+int copy_syscall_byte(const char *source, const char *target)
+{
+    if (check_distinct_source_target(source, target) == -1 ||
+        prepare_target_path(target) == -1)
+    {
+        return -1;
+    }
+
+    int src_fd = open(source, O_RDONLY);
+    if (src_fd == -1)
+    {
+        fprintf(stderr, "copy_syscall_byte: cannot open '%s': %s\n",
+                source, strerror(errno));
+        return -1;
+    }
+
+    int dst_fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dst_fd == -1)
+    {
+        fprintf(stderr, "copy_syscall_byte: cannot create '%s': %s\n",
+                target, strerror(errno));
+        close(src_fd);
+        return -1;
+    }
+
+    int status = 0;
+    unsigned char c;
+
+    for (;;)
+    {
+        ssize_t nr = read(src_fd, &c, 1);
+        if (nr == 0)
+            break;
+
+        if (nr < 0)
+        {
+            fprintf(stderr, "copy_syscall_byte: read failed on '%s': %s\n",
+                    source, strerror(errno));
+            status = -1;
+            break;
+        }
+
+        ssize_t nw = write(dst_fd, &c, 1);
+        if (nw < 0)
+        {
+            fprintf(stderr, "copy_syscall_byte: write failed on '%s': %s\n",
+                    target, strerror(errno));
+            status = -1;
+            break;
+        }
+        if (nw == 0)
+        {
+            fprintf(stderr, "copy_syscall_byte: short write (0 bytes) on '%s'\n",
+                    target);
+            status = -1;
+            break;
+        }
+    }
+
+    if (close(dst_fd) == -1)
+    {
+        fprintf(stderr, "copy_syscall_byte: close failed on '%s': %s\n",
+                target, strerror(errno));
+        status = -1;
+    }
+
+    if (close(src_fd) == -1)
+    {
+        fprintf(stderr, "copy_syscall_byte: close failed on '%s': %s\n",
+                source, strerror(errno));
+        status = -1;
+    }
+
+    return status;
+}
+
+// Yöntem B: Tamponlu sistem cağrıları — read()/write()
+int copy_syscall_buffered(const char *source, const char *target, size_t buf_size)
+{
+    if (buf_size == 0)
+    {
+        fprintf(stderr, "copy_syscall_buffered: buffer size must be positive\n");
+        return -1;
+    }
+
+    if (check_distinct_source_target(source, target) == -1 ||
+        prepare_target_path(target) == -1)
+    {
+        return -1;
+    }
+
+    unsigned char *buf = malloc(buf_size);
+    if (buf == NULL)
+    {
+        perror("copy_syscall_buffered: malloc");
+        return -1;
+    }
+
+    int src_fd = open(source, O_RDONLY);
+    if (src_fd == -1)
+    {
+        fprintf(stderr, "copy_syscall_buffered: cannot open '%s': %s\n",
+                source, strerror(errno));
+        free(buf);
+        return -1;
+    }
+
+    int dst_fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dst_fd == -1)
+    {
+        fprintf(stderr, "copy_syscall_buffered: cannot create '%s': %s\n",
+                target, strerror(errno));
+        close(src_fd);
+        free(buf);
+        return -1;
+    }
+
+    int status = 0;
+
+    for (;;)
+    {
+        ssize_t nr = read(src_fd, buf, buf_size);
+        if (nr == 0)
+            break;
+
+        if (nr < 0)
+        {
+            fprintf(stderr, "copy_syscall_buffered: read failed on '%s': %s\n",
+                    source, strerror(errno));
+            status = -1;
+            break;
+        }
+
+        if (write_all(dst_fd, buf, (size_t)nr, target) == -1)
+        {
+            status = -1;
+            break;
+        }
+    }
+
+    if (close(dst_fd) == -1)
+    {
+        fprintf(stderr, "copy_syscall_buffered: close failed on '%s': %s\n",
+                target, strerror(errno));
+        status = -1;
+    }
+
+    if (close(src_fd) == -1)
+    {
+        fprintf(stderr, "copy_syscall_buffered: close failed on '%s': %s\n",
+                source, strerror(errno));
+        status = -1;
+    }
+
+    free(buf);
+    return status;
+}
+
+// Kopyalanan dosyanın kaynakla aynı boyut ve byte içeriğine sahip olduğunu doğrulamak için method
+int verify_files_identical(const char *source, const char *target)
+{
+    struct stat st_src;
+    struct stat st_dst;
+
+    if (stat(source, &st_src) == -1)
+    {
+        fprintf(stderr, "verify: cannot stat '%s': %s\n", source, strerror(errno));
+        return -1;
+    }
+
+    if (stat(target, &st_dst) == -1)
+    {
+        fprintf(stderr, "verify: cannot stat '%s': %s\n", target, strerror(errno));
+        return -1;
+    }
+
+    if (st_src.st_size != st_dst.st_size)
+    {
+        fprintf(stderr, "verify: size mismatch ('%s': %lld B, '%s': %lld B)\n",
+                source, (long long)st_src.st_size,
+                target, (long long)st_dst.st_size);
+        return -1;
+    }
+
+    FILE *f_src = fopen(source, "rb");
+    if (f_src == NULL)
+    {
+        fprintf(stderr, "verify: cannot open '%s': %s\n", source, strerror(errno));
+        return -1;
+    }
+
+    FILE *f_dst = fopen(target, "rb");
+    if (f_dst == NULL)
+    {
+        fprintf(stderr, "verify: cannot open '%s': %s\n", target, strerror(errno));
+        fclose(f_src);
+        return -1;
+    }
+
+    unsigned char buf_src[8192];
+    unsigned char buf_dst[8192];
+    int status = 0;
+
+    for (;;)
+    {
+        size_t n_src = fread(buf_src, 1, sizeof(buf_src), f_src);
+        size_t n_dst = fread(buf_dst, 1, sizeof(buf_dst), f_dst);
+
+        if (n_src != n_dst || memcmp(buf_src, buf_dst, n_src) != 0)
+        {
+            fprintf(stderr, "verify: content mismatch between '%s' and '%s'\n",
+                    source, target);
+            status = -1;
+            break;
+        }
+
+        if (n_src == 0)
+        {
+            if (ferror(f_src) || ferror(f_dst))
+            {
+                fprintf(stderr, "verify: read error while comparing '%s' and '%s'\n",
+                        source, target);
+                status = -1;
+            }
+            break;
+        }
+    }
+
+    fclose(f_dst);
+    fclose(f_src);
+    return status;
 }
