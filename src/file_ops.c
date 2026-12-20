@@ -112,3 +112,103 @@ int myreadlink(const char *link_name)
         buf = new_buf;
     }
 }
+
+// Sekizlik (octal) izin veya maske değerini doğrulayarak ayrıştırıyorum
+static int parse_octal_mode(const char *str, mode_t max_val, mode_t *out)
+{
+    if (str == NULL || str[0] == '\0')
+        return -1;
+
+    for (const char *p = str; *p != '\0'; p++)
+    {
+        if (*p < '0' || *p > '7')
+            return -1;
+    }
+
+    errno = 0;
+    char *endptr = NULL;
+    unsigned long val = strtoul(str, &endptr, 8);
+
+    if (errno == ERANGE || *endptr != '\0' || val > (unsigned long)max_val)
+        return -1;
+
+    *out = (mode_t)val;
+    return 0;
+}
+
+int mychmod(const char *mode_str, const char *file)
+{
+    if (mode_str == NULL || file == NULL || file[0] == '\0')
+    {
+        fprintf(stderr, "mychmod: usage: mychmod <octal_mode> <file>\n");
+        return -1;
+    }
+
+    mode_t mode;
+    if (parse_octal_mode(mode_str, 07777, &mode) == -1)
+    {
+        fprintf(stderr, "mychmod: invalid octal mode '%s'\n", mode_str);
+        return -1;
+    }
+
+    if (chmod(file, mode) == -1)
+    {
+        fprintf(stderr, "mychmod: cannot change mode of '%s': %s\n",
+                file, strerror(errno));
+        return -1;
+    }
+
+    return 0;
+}
+
+int myumask(const char *mask_str)
+{
+    if (mask_str == NULL)
+    {
+        mode_t current = umask(0);
+        umask(current);
+
+        printf("Current umask: %04o\n", (unsigned int)current);
+        printf("Effective file mode (0666 & ~mask): %04o\n",
+               0666U & ~(unsigned int)current);
+        printf("Effective directory mode (0777 & ~mask): %04o\n",
+               0777U & ~(unsigned int)current);
+        return 0;
+    }
+
+    mode_t new_mask;
+    if (parse_octal_mode(mask_str, 0777, &new_mask) == -1)
+    {
+        fprintf(stderr, "myumask: invalid octal mask '%s'\n", mask_str);
+        return -1;
+    }
+
+    mode_t old_mask = umask(new_mask);
+
+    printf("Previous umask: %04o\n", (unsigned int)old_mask);
+    printf("New umask: %04o\n", (unsigned int)new_mask);
+    printf("Effective file mode (0666 & ~mask): %04o\n",
+           0666U & ~(unsigned int)new_mask);
+    printf("Effective directory mode (0777 & ~mask): %04o\n",
+           0777U & ~(unsigned int)new_mask);
+
+    return 0;
+}
+
+int myunlink(const char *file)
+{
+    if (file == NULL || file[0] == '\0')
+    {
+        fprintf(stderr, "myunlink: usage: myunlink <file>\n");
+        return -1;
+    }
+
+    if (unlink(file) == -1)
+    {
+        fprintf(stderr, "myunlink: cannot unlink '%s': %s\n",
+                file, strerror(errno));
+        return -1;
+    }
+
+    return 0;
+}
