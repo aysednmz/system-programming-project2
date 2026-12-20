@@ -525,3 +525,427 @@ int verify_files_identical(const char *source, const char *target)
     fclose(f_src);
     return status;
 }
+
+// Yöntem C: Karakter seviyesinde stdio — fgetc()/fputc() (okunan değer int tipinde)
+int copy_stdio_char(const char *source, const char *target)
+{
+    if (check_distinct_source_target(source, target) == -1 ||
+        prepare_target_path(target) == -1)
+    {
+        return -1;
+    }
+
+    FILE *src = fopen(source, "rb");
+    if (src == NULL)
+    {
+        fprintf(stderr, "copy_stdio_char: cannot open '%s': %s\n",
+                source, strerror(errno));
+        return -1;
+    }
+
+    FILE *dst = fopen(target, "wb");
+    if (dst == NULL)
+    {
+        fprintf(stderr, "copy_stdio_char: cannot create '%s': %s\n",
+                target, strerror(errno));
+        fclose(src);
+        return -1;
+    }
+
+    int status = 0;
+    int ch;
+
+    // EOF (-1) ile 0xFF byte'ini ayırt etmek için ch mutlaka int tipinde tutulur
+    while ((ch = fgetc(src)) != EOF)
+    {
+        if (fputc(ch, dst) == EOF)
+        {
+            fprintf(stderr, "copy_stdio_char: write failed on '%s': %s\n",
+                    target, strerror(errno));
+            status = -1;
+            break;
+        }
+    }
+
+    if (status == 0 && ferror(src))
+    {
+        fprintf(stderr, "copy_stdio_char: read failed on '%s': %s\n",
+                source, strerror(errno));
+        status = -1;
+    }
+
+    // fclose() oncesi tamponu bosaltip yazma hatasi olup olmadigini kontrol ediyorum.
+    if (fflush(dst) == EOF || ferror(dst))
+    {
+        fprintf(stderr, "copy_stdio_char: flush/write error on '%s': %s\n",
+                target, strerror(errno));
+        status = -1;
+    }
+
+    if (fclose(dst) == EOF)
+    {
+        fprintf(stderr, "copy_stdio_char: close failed on '%s': %s\n",
+                target, strerror(errno));
+        status = -1;
+    }
+
+    if (fclose(src) == EOF)
+    {
+        fprintf(stderr, "copy_stdio_char: close failed on '%s': %s\n",
+                source, strerror(errno));
+        status = -1;
+    }
+
+    return status;
+}
+
+// Yöntem D: Tamponlu stdio — fread()/fwrite()
+int copy_stdio_buffered(const char *source, const char *target, size_t buf_size)
+{
+    if (buf_size == 0)
+    {
+        fprintf(stderr, "copy_stdio_buffered: buffer size must be positive\n");
+        return -1;
+    }
+
+    if (check_distinct_source_target(source, target) == -1 ||
+        prepare_target_path(target) == -1)
+    {
+        return -1;
+    }
+
+    unsigned char *buf = malloc(buf_size);
+    if (buf == NULL)
+    {
+        perror("copy_stdio_buffered: malloc");
+        return -1;
+    }
+
+    FILE *src = fopen(source, "rb");
+    if (src == NULL)
+    {
+        fprintf(stderr, "copy_stdio_buffered: cannot open '%s': %s\n",
+                source, strerror(errno));
+        free(buf);
+        return -1;
+    }
+
+    FILE *dst = fopen(target, "wb");
+    if (dst == NULL)
+    {
+        fprintf(stderr, "copy_stdio_buffered: cannot create '%s': %s\n",
+                target, strerror(errno));
+        fclose(src);
+        free(buf);
+        return -1;
+    }
+
+    int status = 0;
+
+    for (;;)
+    {
+        size_t nr = fread(buf, 1, buf_size, src);
+        if (nr > 0)
+        {
+            size_t nw = fwrite(buf, 1, nr, dst);
+            if (nw < nr)
+            {
+                fprintf(stderr, "copy_stdio_buffered: write failed on '%s': %s\n",
+                        target, strerror(errno));
+                status = -1;
+                break;
+            }
+        }
+
+        if (nr < buf_size)
+        {
+            if (ferror(src))
+            {
+                fprintf(stderr, "copy_stdio_buffered: read failed on '%s': %s\n",
+                        source, strerror(errno));
+                status = -1;
+            }
+            break;
+        }
+    }
+
+    // fclose() öncesi tamponu boşaltıp yazma hatasını kontrol etmek için method
+    if (fflush(dst) == EOF || ferror(dst))
+    {
+        fprintf(stderr, "copy_stdio_buffered: flush/write error on '%s': %s\n",
+                target, strerror(errno));
+        status = -1;
+    }
+
+    if (fclose(dst) == EOF)
+    {
+        fprintf(stderr, "copy_stdio_buffered: close failed on '%s': %s\n",
+                target, strerror(errno));
+        status = -1;
+    }
+
+    if (fclose(src) == EOF)
+    {
+        fprintf(stderr, "copy_stdio_buffered: close failed on '%s': %s\n",
+                source, strerror(errno));
+        status = -1;
+    }
+
+    free(buf);
+    return status;
+}
+
+static char *build_target_path(const char *prefix, const char *suffix)
+{
+    size_t len = strlen(prefix) + strlen(suffix) + 1;
+    char *path = malloc(len);
+    if (path == NULL)
+    {
+        perror("mycat_bench: malloc");
+        return NULL;
+    }
+
+    snprintf(path, len, "%s%s", prefix, suffix);
+    return path;
+}
+
+static int parse_positive_size(const char *str, size_t *out)
+{
+    if (str == NULL || str[0] == '\0')
+        return -1;
+
+    for (const char *p = str; *p != '\0'; p++)
+    {
+        if (*p < '0' || *p > '9')
+            return -1;
+    }
+
+    errno = 0;
+    char *endptr = NULL;
+    unsigned long val = strtoul(str, &endptr, 10);
+
+    if (errno == ERANGE || *endptr != '\0' || val == 0)
+        return -1;
+
+    *out = (size_t)val;
+    return 0;
+}
+
+int mycat_bench(const char *source, const char *target_prefix)
+{
+    if (source == NULL || source[0] == '\0' ||
+        target_prefix == NULL || target_prefix[0] == '\0')
+    {
+        fprintf(stderr, "mycat_bench: usage: mycat_bench <source> <target_prefix>\n");
+        return -1;
+    }
+
+    struct stat st;
+    if (stat(source, &st) == -1)
+    {
+        fprintf(stderr, "mycat_bench: cannot stat '%s': %s\n",
+                source, strerror(errno));
+        return -1;
+    }
+
+    if (!S_ISREG(st.st_mode))
+    {
+        fprintf(stderr, "mycat_bench: '%s' is not a regular file\n", source);
+        return -1;
+    }
+
+    const long long min_bench_bytes = 20LL * 1024LL * 1024LL;
+    if ((long long)st.st_size < min_bench_bytes)
+    {
+        fprintf(stderr,
+                "Note: source '%s' is %lld bytes (< 20 MiB); use >= 20 MiB for E4 timing.\n",
+                source, (long long)st.st_size);
+    }
+
+    typedef struct
+    {
+        const char *label;
+        const char *suffix;
+        char method;
+        size_t buf_size;
+    } BenchSpec;
+
+    static const BenchSpec specs[] = {
+        { "A - read/write (1 B)",      "_A_1B",    'A', 1     },
+        { "B - read/write (128 B)",    "_B_128B",  'B', 128   },
+        { "B - read/write (1 KiB)",    "_B_1KiB",  'B', 1024  },
+        { "B - read/write (8 KiB)",    "_B_8KiB",  'B', 8192  },
+        { "B - read/write (64 KiB)",   "_B_64KiB", 'B', 65536 },
+        { "C - fgetc/fputc (1 B)",     "_C_char",  'C', 1     },
+        { "D - fread/fwrite (128 B)",  "_D_128B",  'D', 128   },
+        { "D - fread/fwrite (1 KiB)",  "_D_1KiB",  'D', 1024  },
+        { "D - fread/fwrite (8 KiB)",  "_D_8KiB",  'D', 8192  },
+        { "D - fread/fwrite (64 KiB)", "_D_64KiB", 'D', 65536 }
+    };
+
+    int overall = 0;
+
+    for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); i++)
+    {
+        char *out_path = build_target_path(target_prefix, specs[i].suffix);
+        if (out_path == NULL)
+            return -1;
+
+        int rc = -1;
+        switch (specs[i].method)
+        {
+            case 'A':
+                rc = copy_syscall_byte(source, out_path);
+                break;
+            case 'B':
+                rc = copy_syscall_buffered(source, out_path, specs[i].buf_size);
+                break;
+            case 'C':
+                rc = copy_stdio_char(source, out_path);
+                break;
+            case 'D':
+                rc = copy_stdio_buffered(source, out_path, specs[i].buf_size);
+                break;
+            default:
+                rc = -1;
+                break;
+        }
+
+        if (rc == 0 && verify_files_identical(source, out_path) == 0)
+        {
+            printf("[OK]   %-26s -> %s (%lld bytes verified)\n",
+                   specs[i].label, out_path, (long long)st.st_size);
+        }
+        else
+        {
+            printf("[FAIL] %-26s -> %s\n", specs[i].label, out_path);
+            overall = -1;
+        }
+
+        free(out_path);
+    }
+
+    return overall;
+}
+
+int is_file_ops_command(const char *cmd)
+{
+    if (cmd == NULL)
+        return 0;
+
+    return strcmp(cmd, "mylink") == 0 ||
+           strcmp(cmd, "mysymlink") == 0 ||
+           strcmp(cmd, "myreadlink") == 0 ||
+           strcmp(cmd, "mychmod") == 0 ||
+           strcmp(cmd, "myumask") == 0 ||
+           strcmp(cmd, "myunlink") == 0 ||
+           strcmp(cmd, "mycat_bench") == 0;
+}
+
+int run_file_ops_command(int argc, char *argv[])
+{
+    if (argc <= 0 || argv == NULL || argv[0] == NULL)
+        return -1;
+
+    const char *cmd = argv[0];
+
+    if (strcmp(cmd, "mylink") == 0)
+    {
+        if (argc != 3)
+        {
+            fprintf(stderr, "mylink: usage: mylink <source> <target>\n");
+            return -1;
+        }
+        return mylink(argv[1], argv[2]);
+    }
+
+    if (strcmp(cmd, "mysymlink") == 0)
+    {
+        if (argc != 3)
+        {
+            fprintf(stderr, "mysymlink: usage: mysymlink <target> <link_name>\n");
+            return -1;
+        }
+        return mysymlink(argv[1], argv[2]);
+    }
+
+    if (strcmp(cmd, "myreadlink") == 0)
+    {
+        if (argc != 2)
+        {
+            fprintf(stderr, "myreadlink: usage: myreadlink <link_name>\n");
+            return -1;
+        }
+        return myreadlink(argv[1]);
+    }
+
+    if (strcmp(cmd, "mychmod") == 0)
+    {
+        if (argc != 3)
+        {
+            fprintf(stderr, "mychmod: usage: mychmod <octal_mode> <file>\n");
+            return -1;
+        }
+        return mychmod(argv[1], argv[2]);
+    }
+
+    if (strcmp(cmd, "myumask") == 0)
+    {
+        if (argc == 1)
+            return myumask(NULL);
+        if (argc == 2)
+            return myumask(argv[1]);
+
+        fprintf(stderr, "myumask: usage: myumask [octal_mask]\n");
+        return -1;
+    }
+
+    if (strcmp(cmd, "myunlink") == 0)
+    {
+        if (argc != 2)
+        {
+            fprintf(stderr, "myunlink: usage: myunlink <file>\n");
+            return -1;
+        }
+        return myunlink(argv[1]);
+    }
+
+    if (strcmp(cmd, "mycat_bench") == 0)
+    {
+        if (argc == 3)
+            return mycat_bench(argv[1], argv[2]);
+
+        // Tek bir yöntemi /usr/bin/time ile izole ölçebilmek için -m modu
+        if (argc == 5 && strcmp(argv[1], "-m") == 0)
+        {
+            if (strcmp(argv[2], "A") == 0)
+                return copy_syscall_byte(argv[3], argv[4]);
+            if (strcmp(argv[2], "C") == 0)
+                return copy_stdio_char(argv[3], argv[4]);
+        }
+
+        if (argc == 7 && strcmp(argv[1], "-m") == 0 && strcmp(argv[3], "-b") == 0)
+        {
+            size_t buf_size = 0;
+            if (parse_positive_size(argv[4], &buf_size) == -1)
+            {
+                fprintf(stderr, "mycat_bench: invalid buffer size '%s'\n", argv[4]);
+                return -1;
+            }
+
+            if (strcmp(argv[2], "B") == 0)
+                return copy_syscall_buffered(argv[5], argv[6], buf_size);
+            if (strcmp(argv[2], "D") == 0)
+                return copy_stdio_buffered(argv[5], argv[6], buf_size);
+        }
+
+        fprintf(stderr,
+                "mycat_bench: usage: mycat_bench <source> <target_prefix>\n"
+                "   or: mycat_bench -m <A|C> <source> <target>\n"
+                "   or: mycat_bench -m <B|D> -b <bytes> <source> <target>\n");
+        return -1;
+    }
+
+    fprintf(stderr, "Unknown file_ops command: %s\n", cmd);
+    return -1;
+}
