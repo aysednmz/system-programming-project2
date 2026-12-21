@@ -1,0 +1,14 @@
+File Operations and Benchmark Tests
+[PASS] Strict warning-free build (-Wall -Wextra -Wpedantic -Werror)
+[PASS] Hard link creation and persistence (mylink)
+[PASS] Symbolic link creation and readlink (mysymlink/myreadlink)
+[PASS] Permission changes and invalid mode handling (mychmod)
+[PASS] Umask effect on newly created files (myumask)
+[PASS] Directory entry removal and error handling (myunlink)
+[PASS] Open file remains readable after unlink until close
+[PASS] Four-method binary copy (0x00..0xFF) and verification (mycat_bench)
+[PASS] Leftover target file recreation
+[PASS] Reject identical source and target files
+-------------------------------
+Passed: 10
+Failed: 0

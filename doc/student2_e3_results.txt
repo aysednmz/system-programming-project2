@@ -1,0 +1,30 @@
+STUDENT 2 - EXPERIMENT E3
+Hard link inode tracking comparison
+Original file size: 1 byte
+Number of hard links: 100
+Total directory entries: 101
+Each configuration is repeated 5 times.
+
+Tracking ON
+Run 1: 1 bytes, Errors: 0
+Run 2: 1 bytes, Errors: 0
+Run 3: 1 bytes, Errors: 0
+Run 4: 1 bytes, Errors: 0
+Run 5: 1 bytes, Errors: 0
+Average size: 1 bytes
+Total errors across 5 runs: 0
+
+Tracking OFF
+Run 1: 101 bytes, Errors: 0
+Run 2: 101 bytes, Errors: 0
+Run 3: 101 bytes, Errors: 0
+Run 4: 101 bytes, Errors: 0
+Run 5: 101 bytes, Errors: 0
+Average size: 101 bytes
+Total errors across 5 runs: 0
+
+Expected result:
+Tracking ON: 1 byte
+Tracking OFF: 101 bytes
+
+H3 evaluation: Inode tracking prevents hard link double counting.

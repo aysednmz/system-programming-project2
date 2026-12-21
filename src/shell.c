@@ -9,6 +9,7 @@
 #include <limits.h>
 #include "shell.h"
 #include "redirection.h"
+#include "dir_manager.h"
 
 #define MAX_INPUT 1024
 #define MAX_ARGS 128
@@ -216,6 +217,54 @@ static int parse_command(const char *line, char *storage, char *argv[],
     return argc;
 }
 
+// Student 2: Dizin listeleme ve disk boyutu komutlari.
+static int execute_dir_command(char *argv[])
+{
+    if (strcmp(argv[0], "myls") == 0)
+    {
+        if (argv[1] == NULL || strcmp(argv[1], "-F") != 0)
+        {
+            fprintf(stderr, "Usage: myls -F [directory]\n");
+            return -1;
+        }
+
+        if (argv[3] != NULL)
+        {
+            fprintf(stderr, "Usage: myls -F [directory]\n");
+            return -1;
+        }
+
+        return myls(argv[2] == NULL ? "." : argv[2]);
+    }
+
+    if (strcmp(argv[0], "mydu") == 0)
+    {
+        if (argv[1] == NULL)
+            return mydu(".", 1);
+
+        if (strcmp(argv[1], "-n") == 0)
+        {
+            if (argv[3] != NULL)
+            {
+                fprintf(stderr, "Usage: mydu -n [directory]\n");
+                return -1;
+            }
+
+            return mydu(argv[2] == NULL ? "." : argv[2], 0);
+        }
+
+        if (argv[2] != NULL)
+        {
+            fprintf(stderr, "Usage: mydu [directory]\n");
+            return -1;
+        }
+
+        return mydu(argv[1], 1);
+    }
+
+    return -2;
+}
+
 static void execute_command(char *argv[],
                             const Redirection redirections[], int count)
 {
@@ -316,6 +365,14 @@ int run_shell(void)
 
         if (argc <= 0)
             continue;
+
+        if (count == 0)
+        {
+            int result = execute_dir_command(argv);
+
+            if (result != -2)
+                continue;
+        }
 
         execute_command(argv, redirections, count);
     }
