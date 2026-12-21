@@ -10,6 +10,7 @@
 #include "shell.h"
 #include "redirection.h"
 #include "dir_manager.h"
+#include "file_ops.h"
 
 #define MAX_INPUT 1024
 #define MAX_ARGS 128
@@ -218,42 +219,36 @@ static int parse_command(const char *line, char *storage, char *argv[],
 }
 
 // Student 2: Dizin listeleme ve disk boyutu komutlari.
-static int execute_dir_command(char *argv[])
+static int execute_dir_command(int argc, char *argv[])
 {
     if (strcmp(argv[0], "myls") == 0)
     {
-        if (argv[1] == NULL || strcmp(argv[1], "-F") != 0)
+        if (argc < 2 || argc > 3 || strcmp(argv[1], "-F") != 0)
         {
             fprintf(stderr, "Usage: myls -F [directory]\n");
             return -1;
         }
 
-        if (argv[3] != NULL)
-        {
-            fprintf(stderr, "Usage: myls -F [directory]\n");
-            return -1;
-        }
-
-        return myls(argv[2] == NULL ? "." : argv[2]);
+        return myls(argc == 3 ? argv[2] : ".");
     }
 
     if (strcmp(argv[0], "mydu") == 0)
     {
-        if (argv[1] == NULL)
+        if (argc == 1)
             return mydu(".", 1);
 
         if (strcmp(argv[1], "-n") == 0)
         {
-            if (argv[3] != NULL)
+            if (argc > 3)
             {
                 fprintf(stderr, "Usage: mydu -n [directory]\n");
                 return -1;
             }
 
-            return mydu(argv[2] == NULL ? "." : argv[2], 0);
+            return mydu(argc == 3 ? argv[2] : ".", 0);
         }
 
-        if (argv[2] != NULL)
+        if (argc > 2)
         {
             fprintf(stderr, "Usage: mydu [directory]\n");
             return -1;
@@ -265,10 +260,32 @@ static int execute_dir_command(char *argv[])
     return -2;
 }
 
-static void execute_command(char *argv[],
+// Dahili (built-in) komut kontrolu ve calistirma yardimcilari.
+static int is_builtin_command(const char *cmd)
+{
+    if (cmd == NULL)
+        return 0;
+
+    return strcmp(cmd, "myls") == 0 ||
+           strcmp(cmd, "mydu") == 0 ||
+           is_file_ops_command(cmd);
+}
+
+static int execute_builtin(int argc, char *argv[])
+{
+    if (strcmp(argv[0], "myls") == 0 || strcmp(argv[0], "mydu") == 0)
+        return execute_dir_command(argc, argv);
+
+    if (is_file_ops_command(argv[0]))
+        return run_file_ops_command(argc, argv);
+
+    return -2;
+}
+
+static void execute_command(int argc, char *argv[],
                             const Redirection redirections[], int count)
 {
-    // Harici komutu calistirmak icin child process olusturuyorum.
+    // Harici komutu veya yonlendirmeli built-in komutu child process icinde calistiriyorum.
     pid_t pid = fork();
 
     if (pid < 0)
@@ -282,6 +299,14 @@ static void execute_command(char *argv[],
         // Parent process etkilenmesin diye yonlendirmeleri child icinde uyguluyorum.
         if (apply_redirections(redirections, count) == -1)
             _exit(1);
+
+        if (is_builtin_command(argv[0]))
+        {
+            int rc = execute_builtin(argc, argv);
+            fflush(stdout);
+            fflush(stderr);
+            _exit(rc == 0 ? 0 : 1);
+        }
 
         execvp(argv[0], argv);
 
@@ -366,15 +391,14 @@ int run_shell(void)
         if (argc <= 0)
             continue;
 
-        if (count == 0)
+        // Yönlendirme yoksa built-in komutları parent icçinde çalıştırıyorum (myumask kalıcı olur)
+        if (count == 0 && is_builtin_command(argv[0]))
         {
-            int result = execute_dir_command(argv);
-
-            if (result != -2)
-                continue;
+            execute_builtin(argc, argv);
+            continue;
         }
 
-        execute_command(argv, redirections, count);
+        execute_command(argc, argv, redirections, count);
     }
 
     return 0;
